@@ -1,0 +1,4 @@
+node_modules/
+.env
+sportybet.db
+sportybet.db-journal
