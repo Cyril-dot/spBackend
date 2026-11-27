@@ -1,13 +1,13 @@
 # Coverage audit — CUSTOM_BACKEND_DESIGN.md vs this build
 
 Checked line by line against the design doc, 2026-11-21.
-Test suite: `npm test` — **64/64 checks passed**.
+Test suite: `npm test` — **75/75 checks passed** (v1.1.0, 2026-11-27: +11 signup/login checks).
 
 ## §1 Entities — every field
 
 | Entity | Fields | Status |
 |---|---|---|
-| User | id, phone, phoneCountryCode, phoneNumberE164, passwordHash, firstName, lastName, email, birthday, avatar, avatarFrame, theme, nicknameVerified, loyaltyCurrentTier, loyaltyHistoryHighestTier, loyaltyLifeWager, status, createTime, lastLoginTime | ✅ all stored + returned by `/api/user/me` |
+| User | id, phone, phoneCountryCode, phoneNumberE164, passwordHash, firstName, lastName, email, birthday, avatar, avatarFrame, theme, nicknameVerified, loyaltyCurrentTier, loyaltyHistoryHighestTier, loyaltyLifeWager, status, createTime, lastLoginTime | ✅ all stored + returned by `/api/user/me` (+ `accountName`, computed as firstName + lastName, v1.1.0) |
 | Wallet | id, userId, currency, availableBalance, bonusBalance, withdrawableBalance, totalBalance (computed), updatedAt | ✅ all present |
 | Transaction | id, reference, userId, type, amount, fee, currency, channel, accountNumber, status, balanceBefore, balanceAfter, createdAt, completedAt | ✅ all present; `fee` is 0 on the mock gateway |
 | BetOrder | id, ticketCode, userId, betType, totalStake, totalOdds, potentialWin, actualPayout, status, canCashout, cashoutValue, createdAt, settledAt | ✅ all present (+ `systemSize`, `accumulatorBonus` extras) |
@@ -20,10 +20,12 @@ Test suite: `npm test` — **64/64 checks passed**.
 | Req | What the doc asks | Where it lives | Test |
 |---|---|---|---|
 | 2.1 Signup | GH phone validation (+233 / 0 / 9-digit), duplicate reject, bcrypt hash, wallet 0.00 created, tier 0, token + profile | `POST /api/auth/register` | ✅ duplicate 409, bad phone 400 |
+| 2.1 Signup v1.1.0 | accountName + email + password + number; email required + valid + unique (409), accountName split to first/last, `number` accepts phone/number/mobile | `POST /api/auth/signup` (alias of register) | ✅ signup 201, duplicate email/number 409, bad/missing email 400, missing accountName 400 |
 | 2.1 Login | phone + hash check, bearer token, `bizCode: 10000` | `POST /api/auth/login` | ✅ wrong password 401 |
+| 2.1 Login v1.1.0 | phone/number OR email + password; `identifier` field also accepted | `POST /api/auth/login`, alias `POST /api/auth/signin` | ✅ login by email/number 200, signin alias 200, wrong password 401 |
 | 2.1 Profile sync | tier, life wager, avatar, personal details | `GET /api/user/me` | ✅ |
 | 2.1 Logout / deactivate | invalidate tokens; status DEACTIVATED | `POST /api/auth/logout`, `POST /api/auth/deactivate` | ✅ token dead after logout (401) |
-| 2.1 Profile update | (entity carries theme/avatar/names — no flow in doc, added so the fields aren't dead) | `PATCH /api/user/me` | ✅ theme/avatar validation |
+| 2.1 Profile update | (entity carries theme/avatar/names — no flow in doc, added so the fields aren't dead) | `PATCH /api/user/me` | ✅ theme/avatar validation (+ accountName split, v1.1.0) |
 | 2.2 Balance query | available, bonus, currency | `GET /api/wallet/balance` | ✅ |
 | 2.2 Double-entry ledger | every credit/debit writes a Transaction with balanceBefore/After, atomic with wallet | `src/ledger.js` `applyWalletChange` + `atomic()` | ✅ every row has both balances; replay/failed paths |
 | 2.3 Deposit init | min/max validation, PENDING Transaction, STK push to MoMo number (MTN/Telecel/AT) | `POST /api/wallet/deposit/init` | ✅ PENDING, balance still 0 |

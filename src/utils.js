@@ -30,6 +30,18 @@ function normalizePhone(raw) {
   return { e164: `+233${national}`, national, countryCode: '233' };
 }
 
+function isEmail(v) {
+  return typeof v === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v.trim());
+}
+
+// "Kofi Mensah" -> { firstName: "Kofi", lastName: "Mensah" };
+// a single word -> { firstName: word, lastName: "" }.
+function splitAccountName(name) {
+  const parts = String(name).trim().split(/\s+/);
+  if (parts.length === 1) return { firstName: parts[0], lastName: '' };
+  return { firstName: parts.slice(0, -1).join(' '), lastName: parts[parts.length - 1] };
+}
+
 function newId() {
   return crypto.randomUUID();
 }
@@ -67,6 +79,6 @@ function nextTier(current) {
 }
 
 module.exports = {
-  toMinor, toMajor, isMoney, normalizePhone, newId, newRef, ticketCode,
+  toMinor, toMajor, isMoney, normalizePhone, isEmail, splitAccountName, newId, newRef, ticketCode,
   nowMs, TIERS, tierForLifeWager, nextTier,
 };

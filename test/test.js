@@ -65,6 +65,29 @@ async function webhook(p, body) {
     check('login 200 + bizCode 10000', r.status === 200 && r.json.bizCode === 10000);
     const token2 = r.json.data.token;
 
+    console.log('\n-- new signup: accountName + email + password + number');
+    r = await call('POST', '/api/auth/signup', { accountName: 'Ama Serwaa', email: 'ama@example.com', password: 'secret123', number: '0241112223' });
+    check('signup 201 + accountName split', r.status === 201 && r.json.data.user.accountName === 'Ama Serwaa' && r.json.data.user.firstName === 'Ama' && r.json.data.user.lastName === 'Serwaa' && r.json.data.user.email === 'ama@example.com', JSON.stringify(r.json));
+    check('signup wallet 0.00', r.json.data.wallet.availableBalance === 0);
+    r = await call('POST', '/api/auth/signup', { accountName: 'Ama Serwaa', email: 'ama@example.com', password: 'secret123', number: '0249998887' });
+    check('duplicate email 409', r.status === 409);
+    r = await call('POST', '/api/auth/signup', { accountName: 'Ama Serwaa', email: 'ama@example.com', password: 'secret123', number: '0241112223' });
+    check('duplicate number 409', r.status === 409);
+    r = await call('POST', '/api/auth/signup', { accountName: 'Bad Email', email: 'not-an-email', password: 'secret123', number: '0242223334' });
+    check('bad email 400', r.status === 400);
+    r = await call('POST', '/api/auth/signup', { accountName: 'No Email', password: 'secret123', number: '0242223334' });
+    check('signup without email 400', r.status === 400);
+    r = await call('POST', '/api/auth/signup', { email: 'x@example.com', password: 'secret123', number: '0242223334' });
+    check('signup without accountName 400', r.status === 400);
+    r = await call('POST', '/api/auth/login', { email: 'ama@example.com', password: 'secret123' });
+    check('login by email 200', r.status === 200 && r.json.data.user.accountName === 'Ama Serwaa', JSON.stringify(r.json));
+    r = await call('POST', '/api/auth/login', { number: '0241112223', password: 'secret123' });
+    check('login by number 200', r.status === 200, JSON.stringify(r.json));
+    r = await call('POST', '/api/auth/signin', { identifier: 'ama@example.com', password: 'secret123' });
+    check('signin alias by email 200', r.status === 200, JSON.stringify(r.json));
+    r = await call('POST', '/api/auth/login', { email: 'ama@example.com', password: 'wrong' });
+    check('login by email wrong password 401', r.status === 401);
+
     console.log('\n-- 2.3 deposit: init -> webhook -> credit (idempotent)');
     r = await call('POST', '/api/wallet/deposit/init', { amount: 100, channel: 'MTN_MOMO' }, token2);
     check('deposit init 201 PENDING', r.status === 201 && r.json.data.status === 'PENDING' && r.json.data.promptSent === true, JSON.stringify(r.json));

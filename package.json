@@ -1,1 +1,21 @@
-{"dependencies":{"bcryptjs":"^2.4.3","dotenv":"^16.4.5","express":"^4.21.2","jsonwebtoken":"^9.0.2"},"description":"SportyBet Core Services backend — Auth, Wallet, Deposits, Withdrawals, Sports Betting, SportyGames, Loyalty. Built from CUSTOM_BACKEND_DESIGN.md.","engines":{"node":">=22.5.0"},"main":"src/server.js","name":"sportybet-backend","scripts":{"dev":"node src/server.js","start":"node src/server.js","test":"node test/test.js"},"type":"commonjs","version":"1.0.0"}
+{
+  "dependencies": {
+    "bcryptjs": "^2.4.3",
+    "dotenv": "^16.4.5",
+    "express": "^4.21.2",
+    "jsonwebtoken": "^9.0.2"
+  },
+  "description": "SportyBet Core Services backend \u2014 Auth, Wallet, Deposits, Withdrawals, Sports Betting, SportyGames, Loyalty. Built from CUSTOM_BACKEND_DESIGN.md.",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "main": "src/server.js",
+  "name": "sportybet-backend",
+  "scripts": {
+    "dev": "node src/server.js",
+    "start": "node src/server.js",
+    "test": "node test/test.js"
+  },
+  "type": "commonjs",
+  "version": "1.1.0"
+}

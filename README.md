@@ -63,10 +63,12 @@ Auth: `Authorization: Bearer <token>` except register/login/webhooks.
 | Method | Route | What it does |
 |---|---|---|
 | GET | `/health` | up / time |
-| POST | `/api/auth/register` | phone, password, firstName, lastName, email?, birthday? (YYYYMMDD) |
-| POST | `/api/auth/login` | phone + password -> token + profile + wallet |
-| GET | `/api/user/me` | profile sync (tier, life wager, avatar) |
-| PATCH | `/api/user/me` | update theme (Light/Dark), names, avatar (`common/avatar/<n>.png`) |
+| POST | `/api/auth/register` | accountName, email, password, number (phone) — or legacy phone, password, firstName, lastName, email?, birthday? (YYYYMMDD) |
+| POST | `/api/auth/signup` | alias of register — same body, same 201 + token + profile + wallet |
+| POST | `/api/auth/login` | phone/number OR email + password -> token + profile + wallet |
+| POST | `/api/auth/signin` | alias of login — same body |
+| GET | `/api/user/me` | profile sync (tier, life wager, avatar, accountName) |
+| PATCH | `/api/user/me` | update theme (Light/Dark), names / accountName, avatar (`common/avatar/<n>.png`) |
 | POST | `/api/auth/logout` | invalidates this token |
 | POST | `/api/auth/deactivate` | status DEACTIVATED + all sessions revoked |
 | GET | `/api/wallet/balance` | available / bonus / withdrawable / total, GHS |
@@ -115,7 +117,28 @@ Set them in `.env` or say the word and I'll change them:
 
 ## Verified
 
-`npm test` — **64/64 checks passed**: register/duplicate/bad phone/login,
+## Signup & login (v1.1.0)
+
+Signup takes account name, email, password and number:
+
+```json
+POST /api/auth/signup
+{ "accountName": "Kofi Mensah", "email": "kofi@example.com", "password": "secret123", "number": "0549396154" }
+```
+
+`accountName` is split into `firstName` / `lastName` ("Kofi" / "Mensah") and returned as `user.accountName` on every profile. Email must be valid and is unique (duplicate email → 409, same as duplicate number → 409). `number` accepts `0549396154`, `549396154`, `+233549396154` or `233549396154`. The old register shape (`firstName` + `lastName`, email optional) still works on both `/api/auth/register` and `/api/auth/signup`.
+
+Login takes phone/number **or** email:
+
+```json
+POST /api/auth/login
+{ "email": "kofi@example.com", "password": "secret123" }
+{ "number": "0549396154", "password": "secret123" }
+```
+
+`/api/auth/signin` is an alias of login. Wrong password → 401 either way.
+
+`npm test` — **75/75 checks passed**: register/duplicate/bad phone/login,
 deposit init → unsigned webhook rejected → signed webhook credits once →
 replay is a no-op → FAILED webhook marks the deposit failed with no credit,
 bet place/settle WON, cashout at 70%, SYSTEM 2-of-3 maths (stake 30 → 3

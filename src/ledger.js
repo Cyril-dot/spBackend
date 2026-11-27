@@ -71,6 +71,7 @@ function publicUser(user) {
     phoneNumberE164: user.phone_e164,
     firstName: user.first_name,
     lastName: user.last_name,
+    accountName: `${user.first_name || ''} ${user.last_name || ''}`.trim(),
     email: user.email,
     birthday: user.birthday,
     avatar: user.avatar,

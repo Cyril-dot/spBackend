@@ -8,7 +8,7 @@ const express = require('express');
 const crypto = require('crypto');
 const { db, atomic } = require('./db');
 const {
-  toMinor, toMajor, isMoney, normalizePhone, newId, newRef, ticketCode,
+  toMinor, toMajor, isMoney, normalizePhone, isEmail, splitAccountName, newId, newRef, ticketCode,
   nowMs, TIERS, tierForLifeWager, nextTier,
 } = require('./utils');
 const { hashPassword, checkPassword, issueToken, revokeToken, revokeAllForUser, authMiddleware } = require('./auth');
@@ -36,15 +36,38 @@ const fail = (res, status, bizCode, message) => res.status(status).json({ bizCod
 app.get('/health', (_req, res) => res.json({ bizCode: 10000, status: 'ok', time: nowMs() }));
 
 // ---------------------------------------------------------------- 2.1 auth
-app.post('/api/auth/register', (req, res) => {
-  const { phone, password, firstName, lastName, email, birthday } = req.body || {};
-  const parsed = normalizePhone(phone || '');
+// Signup / register — one handler, two routes:
+//   POST /api/auth/register  (original) and POST /api/auth/signup (alias).
+// New signup takes: accountName, email, password, number (phone).
+//   { accountName: "Kofi Mensah", email: "kofi@example.com",
+//     password: "secret123", number: "0549396154" }
+// accountName is split into firstName/lastName ("Kofi" / "Mensah").
+// Legacy shape still works: { phone, password, firstName, lastName, email? }.
+function registerHandler(req, res) {
+  const body = req.body || {};
+  const phoneRaw = body.phone || body.number || body.mobile || body.phoneNumber || '';
+  const accountName = body.accountName || body.name || body.fullName || null;
+  let { firstName, lastName, email, birthday, password } = body;
+  email = typeof email === 'string' ? email.trim().toLowerCase() : email;
+  const parsed = normalizePhone(String(phoneRaw));
   if (!parsed) return fail(res, 400, 40001, 'Invalid Ghana mobile number — use 0XXXXXXXXX or +233XXXXXXXXX');
   if (!password || password.length < 6) return fail(res, 400, 40001, 'Password must be at least 6 characters');
-  if (!firstName || !lastName) return fail(res, 400, 40001, 'firstName and lastName are required');
+  if (accountName) {
+    if (typeof accountName !== 'string' || !accountName.trim()) {
+      return fail(res, 400, 40001, 'accountName is required');
+    }
+    if (!isEmail(email)) return fail(res, 400, 40001, 'A valid email is required for signup');
+    ({ firstName, lastName } = splitAccountName(accountName));
+  } else {
+    if (!firstName || !lastName) return fail(res, 400, 40001, 'accountName is required (or firstName and lastName)');
+    if (email && !isEmail(email)) return fail(res, 400, 40001, 'email must be a valid email address');
+  }
   if (birthday && !/^\d{8}$/.test(birthday)) return fail(res, 400, 40001, 'birthday must be YYYYMMDD');
   if (db.prepare('SELECT 1 FROM users WHERE phone_e164 = ?').get(parsed.e164)) {
     return fail(res, 409, 40901, 'Phone number already registered');
+  }
+  if (email && db.prepare('SELECT 1 FROM users WHERE email = ?').get(email)) {
+    return fail(res, 409, 40901, 'Email already registered');
   }
   const user = atomic(() => {
     const id = newId();
@@ -60,21 +83,38 @@ app.post('/api/auth/register', (req, res) => {
   });
   const token = issueToken(user.id);
   return ok(res, { token, user: publicUser(user), wallet: walletView(getWallet(user.id)) }, 201);
-});
+}
+app.post('/api/auth/register', registerHandler);
+app.post('/api/auth/signup', registerHandler);
 
-app.post('/api/auth/login', (req, res) => {
-  const { phone, password } = req.body || {};
-  const parsed = normalizePhone(phone || '');
-  if (!parsed || !password) return fail(res, 400, 40001, 'Phone and password are required');
-  const user = db.prepare('SELECT * FROM users WHERE phone_e164 = ?').get(parsed.e164);
+// Login — POST /api/auth/login (alias: POST /api/auth/signin).
+// Accepts phone/number OR email as the identifier, plus password:
+//   { phone: "0549396154", password }  |  { number: "0549396154", password }
+//   { email: "kofi@example.com", password }  |  { identifier: "<phone|email>", password }
+function loginHandler(req, res) {
+  const body = req.body || {};
+  const { password } = body;
+  const ident = body.identifier || body.email || body.phone || body.number || body.mobile || '';
+  if (!ident || !password) return fail(res, 400, 40001, 'Phone/email and password are required');
+  let user = null;
+  if (typeof ident === 'string' && ident.includes('@')) {
+    if (!isEmail(ident)) return fail(res, 400, 40001, 'Phone/email and password are required');
+    user = db.prepare('SELECT * FROM users WHERE email = ?').get(ident.trim().toLowerCase());
+  } else {
+    const parsed = normalizePhone(String(ident));
+    if (!parsed) return fail(res, 400, 40001, 'Phone/email and password are required');
+    user = db.prepare('SELECT * FROM users WHERE phone_e164 = ?').get(parsed.e164);
+  }
   if (!user || !checkPassword(password, user.password_hash)) {
-    return fail(res, 401, 40104, 'Wrong phone number or password');
+    return fail(res, 401, 40104, 'Wrong phone/email or password');
   }
   if (user.status !== 'ACTIVE') return fail(res, 403, 40301, `Account is ${user.status}`);
   db.prepare('UPDATE users SET last_login_time = ? WHERE id = ?').run(nowMs(), user.id);
   const fresh = db.prepare('SELECT * FROM users WHERE id = ?').get(user.id);
   return ok(res, { token: issueToken(user.id), user: publicUser(fresh), wallet: walletView(getWallet(user.id)) });
-});
+}
+app.post('/api/auth/login', loginHandler);
+app.post('/api/auth/signin', loginHandler);
 
 app.get('/api/user/me', authMiddleware, (req, res) => {
   return ok(res, { user: publicUser(req.user), wallet: walletView(getWallet(req.user.id)) });
@@ -83,7 +123,14 @@ app.get('/api/user/me', authMiddleware, (req, res) => {
 // Update profile fields the User entity carries but no flow changed yet:
 // theme (Light/Dark), names, avatar (common/avatar/<n>.png).
 app.patch('/api/user/me', authMiddleware, (req, res) => {
-  const { firstName, lastName, theme, avatar } = req.body || {};
+  let { firstName, lastName, theme, avatar } = req.body || {};
+  const accountName = req.body?.accountName || req.body?.name || null;
+  if (accountName) {
+    if (typeof accountName !== 'string' || !accountName.trim()) {
+      return fail(res, 400, 40001, 'accountName must not be empty');
+    }
+    ({ firstName, lastName } = splitAccountName(accountName));
+  }
   if (theme !== undefined && !['Light', 'Dark'].includes(theme)) {
     return fail(res, 400, 40001, 'theme must be Light or Dark');
   }
