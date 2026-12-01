@@ -3,6 +3,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { execFileSync } = require('child_process');
 
 process.env.PORT = '3123';
 process.env.JWT_SECRET = 'test-jwt-secret';
@@ -240,6 +241,85 @@ async function webhook(p, body) {
     check('VOID refunds full stake 10', r.json.data.actualPayout === 10 && r.json.data.status === 'VOID');
     r = await call('GET', '/api/wallet/balance', undefined, token2);
     check('balance still 848.50 after VOID refund', r.json.data.availableBalance === 848.5);
+
+    console.log('\n-- v1.2.0 bet tickets: manual, selections, status, delete');
+    // §7 example: manual ticket with zero selections, no wallet movement.
+    r = await call('POST', '/api/bets/manual', { ticketCode: '482913', betType: 'MULTIPLE', status: 'WON', totalStake: 100, totalOdds: 0, potentialWin: 0, actualPayout: 0, createdAt: 1764559200000, selections: [] }, token2);
+    check('manual ticket 201, zero selections', r.status === 201 && r.json.data.totalStake === 100 && r.json.data.totalOdds === 0 && r.json.data.selections.length === 0 && r.json.data.createdAt === 1764559200000, JSON.stringify(r.json));
+    r = await call('GET', '/api/wallet/balance', undefined, token2);
+    check('manual ticket moves no money', r.json.data.availableBalance === 848.5, JSON.stringify(r.json));
+    // §7 Monaco/Marseille selection on the WON (terminal) ticket: odds and
+    // potential recalculate, stored payout does not.
+    r = await call('PUT', '/api/bets/482913/selections', { selections: [{ eventId: 'manual-event-1764560000000', homeTeam: 'Monaco', awayTeam: 'Marseille', matchStartTime: 1764559800000, selectionType: 'OVER_UNDER', marketId: 'Over/Under', pick: 'Over 2', outcome: 'Over 2', odds: 1.27, status: 'WON', finalScore: '2:0', matchTracker: true, settledMessage: null }] }, token2);
+    check('PUT selections on WON ticket: odds 1.27, potential 127, payout stays 0', r.status === 200 && r.json.data.totalOdds === 1.27 && r.json.data.potentialWin === 127 && r.json.data.actualPayout === 0 && r.json.data.status === 'WON', JSON.stringify(r.json));
+    const monaco = r.json.data.selections[0];
+    check('Monaco selection round-trips', monaco && monaco.pick === 'Over 2' && monaco.outcome === 'Over 2' && monaco.finalScore === '2:0' && monaco.matchTracker === true && monaco.selectionType === 'OVER_UNDER' && monaco.marketId === 'Over/Under' && monaco.position === 0, JSON.stringify(monaco));
+    // §11 nested structure.
+    r = await call('GET', '/api/bets/482913', undefined, token2);
+    check('§11 fetch: nested ticket with all fields', r.status === 200 && r.json.data.betId && r.json.data.ticketCode === '482913' && r.json.data.betType === 'MULTIPLE' && r.json.data.systemSize === null && r.json.data.totalStake === 100 && r.json.data.totalOdds === 1.27 && r.json.data.potentialWin === 127 && r.json.data.status === 'WON' && r.json.data.canCashout === false && r.json.data.cashoutValue === 0 && r.json.data.selections.length === 1, JSON.stringify(r.json));
+    // Open manual ticket + PUT: VOID leg counts as 1.0.
+    r = await call('POST', '/api/bets/manual', { ticketCode: 'OPEN01', betType: 'MULTIPLE', status: 'OPEN', totalStake: 50, selections: [] }, token2);
+    check('open manual ticket 201', r.status === 201 && r.json.data.status === 'OPEN', JSON.stringify(r.json));
+    r = await call('PUT', '/api/bets/OPEN01/selections', { selections: [
+      { eventId: 'ev-1', homeTeam: 'A', awayTeam: 'B', matchStartTime: Date.now() + 3600000, selectionType: 'STRAIGHT', marketId: '1X2', pick: 'Home', outcome: 'Home', odds: 2, status: 'VOID' },
+      { eventId: 'ev-2', homeTeam: 'C', awayTeam: 'D', matchStartTime: Date.now() + 3600000, selectionType: 'STRAIGHT', marketId: '1X2', pick: 'Away', outcome: 'Away', odds: 1.5, status: 'PENDING' },
+    ] }, token2);
+    check('open ticket recalc: VOID leg = 1.0, odds 1.5, potential 75', r.status === 200 && r.json.data.totalOdds === 1.5 && r.json.data.potentialWin === 75 && r.json.data.status === 'OPEN' && r.json.data.actualPayout === 0, JSON.stringify(r.json));
+    // REFUNDED terminal guard: status-set, then settle/cashout/status all 409.
+    r = await call('POST', '/api/bets/manual', { ticketCode: 'REF001', betType: 'MULTIPLE', status: 'OPEN', totalStake: 10, selections: [] }, token2);
+    check('REFUNDED-guard ticket created', r.status === 201, JSON.stringify(r.json));
+    r = await call('POST', '/api/bets/REF001/status', { status: 'REFUNDED' }, token2);
+    check('status -> REFUNDED refunds stake', r.status === 200 && r.json.data.status === 'REFUNDED' && r.json.data.actualPayout === 10, JSON.stringify(r.json));
+    r = await call('POST', '/api/bets/REF001/settle', { result: 'WON' }, token2);
+    check('settle REFUNDED ticket 409', r.status === 409);
+    r = await call('POST', '/api/bets/REF001/cashout', {}, token2);
+    check('cashout REFUNDED ticket 409', r.status === 409);
+    r = await call('POST', '/api/bets/REF001/status', { status: 'WON' }, token2);
+    check('status REFUNDED -> WON 409', r.status === 409);
+    r = await call('POST', '/api/bets/REF001/status', { status: 'CASHED_OUT' }, token2);
+    check('status -> CASHED_OUT 409 (cashout endpoint only)', r.status === 409);
+    // REFUNDED selection guard: flipping a REFUNDED leg to WON -> 409.
+    r = await call('POST', '/api/bets/manual', { ticketCode: 'REFSEL', betType: 'MULTIPLE', status: 'OPEN', totalStake: 10, selections: [{ eventId: 'ev-ref', homeTeam: 'A', awayTeam: 'B', matchStartTime: Date.now() + 3600000, selectionType: 'STRAIGHT', marketId: '1X2', pick: 'Home', outcome: '', odds: 1.8, status: 'REFUNDED' }] }, token2);
+    check('manual ticket with REFUNDED leg 201', r.status === 201, JSON.stringify(r.json));
+    r = await call('PUT', '/api/bets/REFSEL/selections', { selections: [{ eventId: 'ev-ref', homeTeam: 'A', awayTeam: 'B', matchStartTime: Date.now() + 3600000, selectionType: 'STRAIGHT', marketId: '1X2', pick: 'Home', outcome: 'Home', odds: 1.8, status: 'WON' }] }, token2);
+    check('flip REFUNDED leg to WON 409', r.status === 409);
+    r = await call('GET', '/api/bets/REFSEL', undefined, token2);
+    check('REFUNDED leg unchanged after blocked PUT', r.json.data.selections[0].status === 'REFUNDED', JSON.stringify(r.json));
+    // Settle REFUNDED / CANCELLED on placed bets refunds the stake.
+    r = await call('POST', '/api/bets', { betType: 'SINGLE', stake: 10, selections: [{ ...leg, odds: 2 }] }, token2);
+    const refundTicket = r.json.data.ticketCode;
+    r = await call('GET', '/api/wallet/balance', undefined, token2);
+    check('balance 838.50 after refund-test stake', r.json.data.availableBalance === 838.5, JSON.stringify(r.json));
+    r = await call('POST', `/api/bets/${refundTicket}/settle`, { result: 'REFUNDED' }, token2);
+    check('settle REFUNDED refunds stake 10', r.json.data.actualPayout === 10 && r.json.data.status === 'REFUNDED', JSON.stringify(r.json));
+    r = await call('GET', '/api/wallet/balance', undefined, token2);
+    check('balance back to 848.50 after REFUNDED settle', r.json.data.availableBalance === 848.5, JSON.stringify(r.json));
+    r = await call('POST', '/api/bets', { betType: 'SINGLE', stake: 10, selections: [{ ...leg, odds: 2 }] }, token2);
+    const cancelTicket = r.json.data.ticketCode;
+    r = await call('POST', `/api/bets/${cancelTicket}/settle`, { result: 'CANCELLED' }, token2);
+    check('settle CANCELLED refunds stake 10', r.json.data.actualPayout === 10 && r.json.data.status === 'CANCELLED', JSON.stringify(r.json));
+    r = await call('GET', '/api/wallet/balance', undefined, token2);
+    check('balance back to 848.50 after CANCELLED settle', r.json.data.availableBalance === 848.5, JSON.stringify(r.json));
+    // DELETE removes the ticket and its selections (cascade).
+    r = await call('POST', '/api/bets/manual', { ticketCode: 'DEL001', betType: 'MULTIPLE', status: 'OPEN', totalStake: 10, selections: [{ eventId: 'ev-del', homeTeam: 'A', awayTeam: 'B', matchStartTime: Date.now() + 3600000, selectionType: 'STRAIGHT', marketId: '1X2', pick: 'Home', odds: 1.9 }] }, token2);
+    check('delete-test ticket created', r.status === 201 && r.json.data.selections.length === 1, JSON.stringify(r.json));
+    r = await call('DELETE', '/api/bets/DEL001', undefined, token2);
+    check('DELETE ticket 200 + deleted true', r.status === 200 && r.json.data.deleted === true, JSON.stringify(r.json));
+    r = await call('GET', '/api/bets/DEL001', undefined, token2);
+    check('GET after DELETE 404', r.status === 404);
+    // Manual validation guards.
+    r = await call('POST', '/api/bets/manual', { ticketCode: '482913', betType: 'MULTIPLE', status: 'OPEN', totalStake: 10, selections: [] }, token2);
+    check('duplicate ticketCode 409', r.status === 409);
+    r = await call('POST', '/api/bets/manual', { ticketCode: 'abc', betType: 'MULTIPLE', status: 'OPEN', totalStake: 10, selections: [] }, token2);
+    check('bad ticketCode 400', r.status === 400);
+    r = await call('POST', '/api/bets/manual', { ticketCode: 'BAD001', betType: 'MULTIPLE', status: 'OPEN', totalStake: 10, selections: [{ eventId: 'ev-bad', homeTeam: 'A', awayTeam: 'B', matchStartTime: Date.now() + 3600000, selectionType: 'STRAIGHT', marketId: '1X2', pick: 'Home', odds: 0 }] }, token2);
+    check('bad selection odds 400', r.status === 400);
+    // Migration: v1.1.0-shaped DB + one old bet reads back via the new app.
+    const migOut = execFileSync('node', [path.join(__dirname, 'migrate-check.js'), path.join(__dirname, 'mig-test.db'), '3124'], { encoding: 'utf8' });
+    const mig = JSON.parse(migOut);
+    check('migration: bet_tickets + bet_selections tables exist', mig.tables.includes('bet_tickets') && mig.tables.includes('bet_selections') && !mig.tables.includes('bet_orders'), JSON.stringify(mig.tables));
+    check('migration: new columns present', mig.ticketCols.includes('total_stake_pesewas') && mig.ticketCols.includes('currency') && mig.ticketCols.includes('updated_at') && mig.selectionCols.includes('bet_id') && mig.selectionCols.includes('position'), JSON.stringify({ t: mig.ticketCols, s: mig.selectionCols }));
+    check('migration: old bet reads back via app', mig.status === 200 && mig.bet && mig.bet.totalStake === 20 && mig.bet.totalOdds === 2.5 && mig.bet.potentialWin === 50 && mig.bet.selections.length === 2 && mig.bet.selections[0].position === 0 && mig.bet.selections[1].position === 1, migOut.slice(0, 500));
 
     console.log('\n-- ledger + logout');
     r = await call('GET', '/api/wallet/transactions', undefined, token2);

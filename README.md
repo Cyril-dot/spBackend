@@ -20,7 +20,11 @@ DEPOSIT
 
 BET / PLAY
   POST /api/bets                 stake debited, odds locked, lifeWager += stake
-  POST /api/bets/:ticket/settle {WON|LOST|VOID} -> payout credited (or stake refunded on VOID)
+  POST /api/bets/:ticket/settle {WON|LOST|VOID|REFUNDED|CANCELLED} -> payout credited (or stake refunded on VOID/REFUNDED/CANCELLED)
+  POST /api/bets/manual          history ticket, no wallet movement
+  PUT  /api/bets/:ticket/selections -> replace legs, recalc odds/potential only
+  POST /api/bets/:ticket/status  authoritative status set, no wallet movement
+  DELETE /api/bets/:ticket       delete ticket + selections
   POST /api/bets/:ticket/cashout -> 70% of potential win, credited at once
   POST /api/games/:game/wager    debit -> round IN_PROGRESS + provably-fair seed
   POST /api/games/rounds/:id/cashout {multiplier} -> wager x M credited
@@ -49,7 +53,7 @@ no-op (balance credited once).
 npm install
 cp .env.example .env   # set JWT_SECRET + WEBHOOK_SECRET
 npm start              # http://localhost:3000
-npm test               # end-to-end flow test, 64 checks, throwaway DB
+npm test               # end-to-end flow test, 105 checks, throwaway DB
 ```
 
 Needs Node 22.5+ (for built-in `node:sqlite`). Data lives in `sportybet.db`.
@@ -78,11 +82,15 @@ Auth: `Authorization: Bearer <token>` except register/login/webhooks.
 | POST | `/api/webhooks/momo` | gateway deposit callback, HMAC `X-Gateway-Signature: t=<ts>,v1=<hex>` |
 | POST | `/api/wallet/withdraw` | amount, channel; `forceFail: true` simulates a rejected payout |
 | POST | `/api/webhooks/momo-payout` | payout callback, same HMAC scheme |
-| POST | `/api/bets` | betType (SINGLE/MULTIPLE/SYSTEM + systemSize), stake, selections[] (eventId, teams, marketId, outcome, odds, matchStartTime) |
+| POST | `/api/bets` | betType (SINGLE/MULTIPLE/SYSTEM + systemSize), stake, selections[] (eventId, teams, marketId, outcome?, selectionType?, pick?, odds, matchStartTime) |
+| POST | `/api/bets/manual` | manual history ticket: ticketCode, betType, status, totalStake, totalOdds?, potentialWin?, actualPayout?, selections[] (may be empty) — no wallet movement |
 | GET | `/api/bets` / `/api/bets/:ticketCode` | betslips + legs |
 | GET | `/api/sports/fixtures` / `/api/sports/fixtures/:eventId` | demo fixtures (flagged `demo: true`) with 1X2, Over/Under 2.5, Double Chance markets |
 | POST | `/api/bets/:ticketCode/cashout` | early cashout |
-| POST | `/api/bets/:ticketCode/settle` | result WON / LOST / VOID (+ optional legResults[]) |
+| POST | `/api/bets/:ticketCode/settle` | result WON / LOST / VOID / REFUNDED / CANCELLED (+ optional legResults[]) |
+| PUT | `/api/bets/:ticketCode/selections` | replace selections (renumbered 0..); recalculates totalOdds + potentialWin, never status or actualPayout |
+| POST | `/api/bets/:ticketCode/status` | authoritative status set (manual/history tickets); no wallet movement |
+| DELETE | `/api/bets/:ticketCode` | delete ticket + selections (cascade) |
 | GET | `/api/games/balance` | balance handshake for the game runtime |
 | POST | `/api/games/:gameId/wager` | aviator, sporty-jet, lucky-numbers, mines, roulette, spin |
 | POST | `/api/games/rounds/:id/cashout` | { multiplier } |
@@ -138,7 +146,28 @@ POST /api/auth/login
 
 `/api/auth/signin` is an alias of login. Wrong password → 401 either way.
 
-`npm test` — **75/75 checks passed**: register/duplicate/bad phone/login,
+## Bet tickets (v1.2.0)
+
+Storage is `bet_tickets` / `bet_selections` (SQLite adaptation of `BET_TICKET_STORAGE_SCHEMA.md`): money in integer pesewas, timestamps as epoch ms, positions 0-based, enums enforced in code. Fresh DBs are created spec-shaped; v1.1.0 DBs (`bet_orders` / `bet_selections.bet_order_id`) migrate in place in `src/db.js` — old bets keep reading back. Never stored: `kickoffLabel`, formatted currency, display names, counts, colours, or a `refunded` boolean.
+
+- **Manual ticket** — `POST /api/bets/manual` saves a history ticket with no wallet movement. `ticketCode` must be 6 uppercase `[A-Z0-9]{6}` and unique (409 if taken). `betType` defaults to `MULTIPLE`, `status` defaults to `OPEN`, zero selections allowed. `potentialWin` / `actualPayout` default per the payout table below; `settledAt` defaults to `createdAt` for terminal statuses.
+- **Replace selections** — `PUT /api/bets/:ticketCode/selections` deletes the old legs and inserts the new list renumbered 0... Each selection needs `eventId`, `homeTeam`, `awayTeam`, `marketId`, `matchStartTime`, `selectionType`, `odds > 0`. It recalculates `totalOdds` (VOID/REFUNDED leg = 1.0) and `potentialWin = round(stake × totalOdds) + accumulatorBonus`, but never changes the ticket status and never recalculates `actualPayout`.
+- **Set status** — `POST /api/bets/:ticketCode/status` sets the ticket status authoritatively, with no wallet movement. `CASHED_OUT` is only set via the cashout endpoint (409 here).
+- **Terminal rules** — a `REFUNDED` ticket can never move to another status (settle, cashout and status-change all 409); a `REFUNDED` selection cannot flip to another status or be dropped in a selections replace (409); terminal tickets cannot return to `OPEN` (409). Ticket and selection results are independent: editing selections never changes the stored ticket status.
+
+Payout table (spec §8):
+
+| Stored ticket status | `actualPayout` |
+| :--- | :--- |
+| `OPEN` | `0` |
+| `WON` | `potentialWin` |
+| `LOST` | `0` |
+| `VOID` / `REFUNDED` / `CANCELLED` | full stake refund |
+| `CASHED_OUT` | persisted cashout value |
+
+`POST /api/bets/:ticketCode/settle` now also accepts `REFUNDED` and `CANCELLED` (both refund the stake to the wallet, `REFUND` ledger row, as `VOID` already did).
+
+`npm test` — **105/105 checks passed**: register/duplicate/bad phone/login,
 deposit init → unsigned webhook rejected → signed webhook credits once →
 replay is a no-op → FAILED webhook marks the deposit failed with no credit,
 bet place/settle WON, cashout at 70%, SYSTEM 2-of-3 maths (stake 30 → 3
